@@ -61,6 +61,10 @@ class AggregatorTests(unittest.TestCase):
             with patch.object(self.agg, 'discover_active_repositories', discover), \
                  patch.object(self.agg, 'discover_via_code_search'), \
                  patch.object(self.agg, 'discover_via_gist_search'), \
+                 patch.object(self.agg, 'discover_via_search_engine'), \
+                 patch.object(self.agg, 'discover_via_bing_search'), \
+                 patch.object(self.agg, 'discover_via_telegram_rss'), \
+                 patch.object(self.agg, 'discover_via_node_share_sites'), \
                  patch.object(self.agg, 'fetch_worker', worker), \
                  patch.object(aggregator, 'DOWNLOAD_WORKERS', 1), \
                  patch.object(aggregator, 'RAW_OUTPUT_FILE', raw), \

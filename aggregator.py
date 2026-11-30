@@ -83,6 +83,34 @@ SEARCH_ENGINE_QUERIES: List[str] = [
 SEARCH_ENGINE_TIMEOUT: int = 15
 SEARCH_ENGINE_DELAY: int = 3
 
+# Bing 搜索引擎（策略 5）
+BING_SEARCH_BASE: str = "https://www.bing.com/search"
+BING_SEARCH_QUERIES: List[str] = [
+    "vmess:// site:github.com",
+    "vless:// site:github.com",
+    "trojan:// site:github.com",
+    "ss:// site:pastebin.com",
+    "免费 v2ray 节点 链接",
+    "clash 免费订阅 链接",
+    "trojan 节点 分享",
+]
+BING_SEARCH_TIMEOUT: int = 15
+BING_SEARCH_DELAY: int = 3
+
+# Telegram 频道 RSS（策略 6）
+TELEGRAM_RSS_FEEDS: List[str] = [
+    "https://rss.app/feeds/v2ray-nodes.xml",
+    "https://rss.app/feeds/clash-subscription.xml",
+]
+TELEGRAM_RSS_TIMEOUT: int = 15
+
+# 专门节点分享网站（策略 7）
+NODE_SHARE_SITES: List[str] = [
+    "https://raw.githubusercontent.com/freefq/free/master/README.md",
+    "https://raw.githubusercontent.com/peeksel/free-proxy-list/master/README.md",
+]
+NODE_SHARE_TIMEOUT: int = 15
+
 TIMEOUT: int = 10
 DOWNLOAD_WORKERS: int = 16
 RAW_OUTPUT_FILE: str = "nodes.txt"
@@ -481,6 +509,145 @@ class DynamicNodeAggregator:
                 logger.error(f"搜索引擎查询异常 [{query}]: {e}")
             time.sleep(SEARCH_ENGINE_DELAY)
 
+    def discover_via_bing_search(self) -> None:
+        """核心策略 5：通过 Bing 搜索引擎发现节点源页面"""
+        logger.info("【Bing 搜索节点源发现】启动 Bing 抓取...")
+
+        for query in BING_SEARCH_QUERIES:
+            if self.should_stop:
+                break
+            try:
+                params = quote(query)
+                resp = self.session.get(
+                    f"{BING_SEARCH_BASE}?q={params}",
+                    timeout=BING_SEARCH_TIMEOUT,
+                    headers={
+                        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36",
+                        "Accept": "text/html,application/xhtml+xml",
+                    },
+                )
+                if resp.status_code != 200:
+                    logger.warning(f"Bing 返回状态码 {resp.status_code} (查询: {query})")
+                    continue
+
+                html = resp.text
+                found_urls: List[str] = []
+
+                # Bing 结果链接格式: <a href="https://..." target="_blank" ...>
+                for m in re.finditer(r'href="(https?://[^"]+)"', html):
+                    url = m.group(1)
+                    # 过滤掉 Bing 自身的链接
+                    if any(domain in url for domain in ("bing.com", "microsoft.com", "msn.com")):
+                        continue
+                    found_urls.append(url)
+
+                # 去重并入队
+                seen_in_query: Set[str] = set()
+                for u in found_urls:
+                    if u not in seen_in_query:
+                        seen_in_query.add(u)
+                        self.url_queue.put(u)
+
+                logger.info(f"Bing 查询 [{query}] 发现 {len(found_urls)} 个候选页面")
+            except Exception as e:
+                logger.error(f"Bing 查询异常 [{query}]: {e}")
+            time.sleep(BING_SEARCH_DELAY)
+
+    def discover_via_telegram_rss(self) -> None:
+        """核心策略 6：抓取 Telegram 频道 RSS（免费节点分享）"""
+        logger.info("【Telegram RSS 节点源发现】启动 RSS 抓取...")
+
+        for rss_url in TELEGRAM_RSS_FEEDS:
+            if self.should_stop:
+                break
+            try:
+                resp = self.session.get(
+                    rss_url,
+                    timeout=TELEGRAM_RSS_TIMEOUT,
+                    headers={
+                        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36",
+                    },
+                )
+                if resp.status_code != 200:
+                    logger.warning(f"Telegram RSS 返回状态码 {resp.status_code}: {rss_url}")
+                    continue
+
+                html = resp.text
+                # RSS 中的节点链接可能出现在 <link>、<description> 或 <content> 标签中
+                found_links = re.findall(r'(?:vmess|vless|ss|trojan|hysteria2|hy2|tuic)://[^\s<>"&]+', html)
+                # 也尝试提取 <link> 标签中的节点订阅链接
+                found_links += re.findall(r'<link[^>]*>([^<]+)</link>', html)
+
+                seen_in_feed: Set[str] = set()
+                for link in found_links:
+                    link = link.strip()
+                    if link not in seen_in_feed:
+                        seen_in_feed.add(link)
+                        # 如果是订阅链接（非节点协议链接），直接入队抓取
+                        if not link.startswith(("vmess://", "vless://", "ss://", "trojan://", "hysteria2://", "hy2://", "tuic://")):
+                            self.url_queue.put(link)
+                        else:
+                            # 直接是节点链接，验证后加入
+                            if self._validate_link(link):
+                                with self.nodes_lock:
+                                    h = self._get_node_hash(link)
+                                    if h not in self.seen_hashes:
+                                        self.seen_hashes.add(h)
+                                        self.nodes.add(link)
+
+                logger.info(f"Telegram RSS [{rss_url}] 发现 {len(found_links)} 个链接")
+            except Exception as e:
+                logger.error(f"Telegram RSS 抓取异常 [{rss_url}]: {e}")
+            time.sleep(SEARCH_ENGINE_DELAY)
+
+    def discover_via_node_share_sites(self) -> None:
+        """核心策略 7：抓取专门节点分享网站的节点列表页面"""
+        logger.info("【节点分享网站发现】启动节点网站抓取...")
+
+        for site_url in NODE_SHARE_SITES:
+            if self.should_stop:
+                break
+            try:
+                resp = self.session.get(
+                    site_url,
+                    timeout=NODE_SHARE_TIMEOUT,
+                    headers={
+                        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36",
+                        "Accept": "text/html,application/xhtml+xml,text/plain,*/*",
+                    },
+                )
+                if resp.status_code != 200:
+                    logger.warning(f"节点分享网站返回状态码 {resp.status_code}: {site_url}")
+                    continue
+
+                text = resp.text
+                # 提取页面中的节点协议链接
+                found_links = re.findall(r'(?:vmess|vless|ss|trojan|hysteria2|hy2|tuic)://[^\s<>"&]+', text)
+                # 提取 Base64 编码的订阅链接（可能在代码块中）
+                found_links += re.findall(r'(?:https?://[^\s<>"&]+(?:subscribe|sub|api)[^\s<>"&]*)', text)
+
+                seen_in_site: Set[str] = set()
+                for link in found_links:
+                    link = link.strip().rstrip('.,;)')
+                    if link not in seen_in_site:
+                        seen_in_site.add(link)
+                        if link.startswith(("vmess://", "vless://", "ss://", "trojan://", "hysteria2://", "hy2://", "tuic://")):
+                            # 直接是节点链接
+                            if self._validate_link(link):
+                                with self.nodes_lock:
+                                    h = self._get_node_hash(link)
+                                    if h not in self.seen_hashes:
+                                        self.seen_hashes.add(h)
+                                        self.nodes.add(link)
+                        else:
+                            # 可能是订阅链接，入队抓取
+                            self.url_queue.put(link)
+
+                logger.info(f"节点分享网站 [{site_url}] 发现 {len(found_links)} 个链接")
+            except Exception as e:
+                logger.error(f"节点分享网站抓取异常 [{site_url}]: {e}")
+            time.sleep(SEARCH_ENGINE_DELAY)
+
     def run(self) -> None:
         logger.info(f"启动 {DOWNLOAD_WORKERS} 个并发解析工作线程...")
         workers = [threading.Thread(target=self.fetch_worker, daemon=True)
@@ -499,6 +666,15 @@ class DynamicNodeAggregator:
 
         # 4. 通过通用搜索引擎发现节点源页面
         self.discover_via_search_engine()
+
+        # 5. 通过 Bing 搜索引擎发现节点源页面
+        self.discover_via_bing_search()
+
+        # 6. 抓取 Telegram 频道 RSS
+        self.discover_via_telegram_rss()
+
+        # 7. 抓取专门节点分享网站
+        self.discover_via_node_share_sites()
 
         # 等待下载队列处理完成
         logger.info("等待所有动态探测到的资源下载与解析...")

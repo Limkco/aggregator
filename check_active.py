@@ -19,6 +19,7 @@ import time
 import socket
 import hashlib
 import uuid
+import random
 import ipaddress
 from urllib.parse import urlparse, parse_qs, unquote, quote
 from typing import Optional, Tuple, Dict
@@ -42,6 +43,12 @@ MAX_LATENCY_MS = 1400.0
 CONCURRENCY = 15          # 严格限制并发，杜绝云监控识别为端口扫描 (Port Scanning)
 CONNECT_TIMEOUT = 3.0
 PROBE_TIMEOUT = 2.5
+
+# 端到端连通性验证配置
+END_TO_END_ENABLED = True
+END_TO_END_SAMPLE_RATE = 0.10    # 10% 抽样，降低误杀，提高节点存活率
+END_TO_END_TARGET_HOST = "example.com"
+END_TO_END_TARGET_PORT = 80
 
 UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 REMARK_CLEAN_RE = re.compile(r"(?:-[A-Za-z]{2,3}(?:\d+ms|UDP))+$")
@@ -306,6 +313,31 @@ def build_trojan_probe(password: str) -> bytes:
     return hex_hash + b"\r\n\x01\x03\x0agoogle.com\x00\x50\r\n"
 
 
+async def check_end_to_end(reader, writer, target_host: str = END_TO_END_TARGET_HOST, target_port: int = END_TO_END_TARGET_PORT) -> bool:
+    """通过代理访问目标网站验证端到端连通性。
+
+    在 VLESS / Trojan 等协议完成应用层鉴权后，连接已变成透明代理隧道。
+    此时通过该连接发送 HTTP GET 到 example.com，若收到合法 HTTP 响应，
+    则证明代理不仅能握手，还能真正转发流量到外部网站。
+    """
+    try:
+        request = (
+            f"GET / HTTP/1.1\r\n"
+            f"Host: {target_host}\r\n"
+            f"Connection: close\r\n"
+            f"\r\n"
+        ).encode("utf-8")
+        writer.write(request)
+        await asyncio.wait_for(writer.drain(), timeout=PROBE_TIMEOUT)
+
+        response = await asyncio.wait_for(reader.read(1024), timeout=PROBE_TIMEOUT)
+        if response and b"HTTP/" in response[:200]:
+            return True
+        return False
+    except Exception:
+        return False
+
+
 def build_quic_vn_probe() -> bytes:
     """
     构造 RFC 9000 QUIC 强制版本协商 (Version Negotiation) 探测包。
@@ -436,6 +468,13 @@ async def check_one(link: str, sem: asyncio.Semaphore) -> Optional[Tuple[str, fl
                             return None
                     except asyncio.TimeoutError:
                         pass  # 正常保持连接，鉴权通过
+
+            # 端到端连通性验证（随机抽样，仅非 WS 的 TCP/TLS 节点）
+            if (END_TO_END_ENABLED and not node.is_ws
+                    and node.protocol in ("vless", "trojan")
+                    and random.random() < END_TO_END_SAMPLE_RATE):
+                if not await check_end_to_end(reader, writer):
+                    return None
 
             writer.close()
             try:

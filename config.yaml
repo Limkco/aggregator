@@ -72,6 +72,44 @@ search_engine_queries:
 search_engine_timeout: 15
 search_engine_delay: 3
 
+# ==================== Bing 搜索引擎（策略 5） ====================
+bing_search_base: "https://www.bing.com/search"
+bing_search_queries:
+  - "vmess:// site:github.com"
+  - "vless:// site:github.com"
+  - "trojan:// site:github.com"
+  - "ss:// site:pastebin.com"
+  - "免费 v2ray 节点 链接"
+  - "clash 免费订阅 链接"
+  - "trojan 节点 分享"
+bing_search_timeout: 15
+bing_search_delay: 3
+
+# ==================== Telegram 频道 RSS（策略 6） ====================
+telegram_rss_feeds:
+  - "https://rss.app/feeds/v2ray-nodes.xml"
+  - "https://rss.app/feeds/clash-subscription.xml"
+telegram_rss_timeout: 15
+
+# ==================== 专门节点分享网站（策略 7） ====================
+node_share_sites:
+  - "https://raw.githubusercontent.com/freefq/free/master/README.md"
+  - "https://raw.githubusercontent.com/peeksel/free-proxy-list/master/README.md"
+node_share_timeout: 15
+
+# ==================== 端到端连通性验证 ====================
+end_to_end_enabled: true
+end_to_end_sample_rate: 0.10          # 降低到 10% 抽样，减少误杀
+end_to_end_target_host: "example.com"
+end_to_end_target_port: 80
+
+# ==================== 历史记录保留 ====================
+# 要合并的历史分支列表（除了当前分支上一期 result/nodes.txt 之外）
+history_branches:
+  - "main"
+  - "master"
+max_history_nodes: 2000               # 每个历史分支最多保留节点数
+
 # ==================== 输出文件 ====================
 raw_output_file: "nodes.txt"
 output_file: "sub.txt"
