@@ -3,7 +3,7 @@ import base64
 import os
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import patch, AsyncMock
 
 import aggregator
 import check_active
@@ -35,60 +35,62 @@ class FilterTests(unittest.TestCase):
             'trojan://pass@server.net:443#%E5%AE%98%E7%BD%91'))
 
 
-class AggregatorTests(unittest.TestCase):
-    def setUp(self):
+class AggregatorTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
         self.agg = aggregator.DynamicNodeAggregator('test-token')
-        self.addCleanup(self.agg.session.close)
+        await self.agg.__aenter__()
+        self.addCleanup(self._cleanup)
 
-    def test_download_session_has_no_token(self):
+    def _cleanup(self):
+        asyncio.get_event_loop().run_until_complete(self.agg.__aexit__(None, None, None))
+
+    async def test_download_session_has_no_token(self):
         self.assertNotIn('Authorization', self.agg.session.headers)
 
-    def test_ipv6_shadowsocks(self):
+    async def test_ipv6_shadowsocks(self):
         link = self.agg._build_ss_link(dict(server='2606:4700::1111', port=443,
                                           password='secret', cipher='aes-128-gcm'))
         self.assertIn('@[2606:4700::1111]:443', link)
         self.assertTrue(self.agg._validate_link(link))
 
-    def test_run_drains_queue(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            raw, sub = os.path.join(tmp, 'nodes'), os.path.join(tmp, 'sub')
-            def discover():
-                self.agg.url_queue.put('https://server.net/nodes')
-            def worker():
-                self.agg.url_queue.get()
-                self.agg.nodes.update(('z-node', 'a-node'))
-                self.agg.url_queue.task_done()
-            with patch.object(self.agg, 'discover_active_repositories', discover), \
-                 patch.object(self.agg, 'discover_via_code_search'), \
-                 patch.object(self.agg, 'discover_via_gist_search'), \
-                 patch.object(self.agg, 'fetch_worker', worker), \
-                 patch.object(aggregator, 'DOWNLOAD_WORKERS', 1), \
-                 patch.object(aggregator, 'RAW_OUTPUT_FILE', raw), \
-                 patch.object(aggregator, 'OUTPUT_FILE', sub):
-                self.agg.run()
-            with open(raw) as f:
-                self.assertEqual(f.read(), 'a-node\nz-node')
-            with open(sub) as f:
-                self.assertEqual(base64.b64decode(f.read()), b'a-node\nz-node')
+    async def test_run_drains_queue(self):
+        raw, sub = os.path.join(tempfile.mkdtemp(), 'nodes'), os.path.join(tempfile.mkdtemp(), 'sub')
 
+        async def discover():
+            self.agg.url_queue.put_nowait('https://server.net/nodes')
 
+        async def worker(worker_id):
+            url = await self.agg.url_queue.get()
+            self.agg.nodes.update(('z-node', 'a-node'))
+            self.agg.url_queue.task_done()
 
-    def test_link_pattern_matches_tuic(self):
-        agg = aggregator.DynamicNodeAggregator("test-token")
-        self.addCleanup(agg.session.close)
-        tuic_link = "tuic://uuid@server.net:443?sni=server.net&alpn=h3#tuic-node"
+        with patch.object(self.agg, 'discover_active_repositories', discover), \
+             patch.object(self.agg, 'discover_via_code_search', AsyncMock()), \
+             patch.object(self.agg, 'discover_via_gist_search', AsyncMock()), \
+             patch.object(self.agg, 'fetch_worker', worker), \
+             patch.object(aggregator, 'DOWNLOAD_WORKERS', 1), \
+             patch.object(aggregator, 'RAW_OUTPUT_FILE', raw), \
+             patch.object(aggregator, 'OUTPUT_FILE', sub):
+            await self.agg.run()
+        with open(raw) as f:
+            self.assertEqual(f.read(), 'a-node\nz-node')
+        with open(sub) as f:
+            self.assertEqual(base64.b64decode(f.read()), b'a-node\nz-node')
+
+    async def test_link_pattern_matches_tuic(self):
+        tuic_link = 'tuic://uuid@server.net:443?sni=server.net&alpn=h3#tuic-node'
         self.assertIsNotNone(aggregator.LINK_PATTERN.search(tuic_link))
-        self.assertTrue(agg._validate_link(tuic_link))
+        self.assertTrue(self.agg._validate_link(tuic_link))
 
-    def test_gist_search_method_exists(self):
-        self.assertTrue(hasattr(self.agg, "discover_via_gist_search"))
+    async def test_gist_search_method_exists(self):
+        self.assertTrue(hasattr(self.agg, 'discover_via_gist_search'))
         self.assertTrue(callable(self.agg.discover_via_gist_search))
 
-    def test_search_engine_method_exists(self):
+    async def test_search_engine_method_exists(self):
         self.assertTrue(hasattr(self.agg, 'discover_via_search_engine'))
         self.assertTrue(callable(self.agg.discover_via_search_engine))
 
-    def test_search_engine_queries_non_empty(self):
+    async def test_search_engine_queries_non_empty(self):
         self.assertGreater(len(aggregator.SEARCH_ENGINE_QUERIES), 0)
         for q in aggregator.SEARCH_ENGINE_QUERIES:
             self.assertIsInstance(q, str)
@@ -111,11 +113,13 @@ class CheckerTests(unittest.TestCase):
 class TimeoutTests(unittest.IsolatedAsyncioTestCase):
     async def test_pending_checks_cancelled_and_awaited(self):
         cancelled = asyncio.Event()
+
         async def slow_check(*args):
             try:
                 await asyncio.sleep(60)
             finally:
                 cancelled.set()
+
         with tempfile.TemporaryDirectory() as tmp:
             raw, sub = os.path.join(tmp, 'nodes'), os.path.join(tmp, 'sub')
             with open(raw, 'w') as f:
@@ -127,3 +131,7 @@ class TimeoutTests(unittest.IsolatedAsyncioTestCase):
                  patch.object(check_active, 'check_one', slow_check):
                 await asyncio.wait_for(check_active.main(), timeout=1)
             self.assertTrue(cancelled.is_set())
+
+
+if __name__ == "__main__":
+    unittest.main()
