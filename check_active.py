@@ -501,7 +501,14 @@ async def main() -> None:
         for task in task_objs:
             if not task.done():
                 task.cancel()
-        await asyncio.gather(*task_objs, return_exceptions=True)
+        # 为 gather 添加超时保护，避免被取消的任务因不响应取消导致无限阻塞
+        try:
+            await asyncio.wait_for(
+                asyncio.gather(*task_objs, return_exceptions=True),
+                timeout=15.0,
+            )
+        except (asyncio.TimeoutError, asyncio.CancelledError):
+            print("\n警告：部分检测任务在强制超时后仍未结束，已放弃等待。")
 
     print()
     valid.sort(key=lambda x: x[1])
