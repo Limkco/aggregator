@@ -67,11 +67,12 @@ class AggregatorTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(self.agg, 'discover_active_repositories', discover), \
              patch.object(self.agg, 'discover_via_code_search', AsyncMock()), \
              patch.object(self.agg, 'discover_via_gist_search', AsyncMock()), \
+             patch.object(self.agg, 'discover_via_search_engine', AsyncMock()), \
              patch.object(self.agg, 'fetch_worker', worker), \
              patch.object(aggregator, 'DOWNLOAD_WORKERS', 1), \
              patch.object(aggregator, 'RAW_OUTPUT_FILE', raw), \
              patch.object(aggregator, 'OUTPUT_FILE', sub):
-            await self.agg.run()
+            await asyncio.wait_for(self.agg.run(), timeout=30)
         with open(raw) as f:
             self.assertEqual(f.read(), 'a-node\nz-node')
         with open(sub) as f:
