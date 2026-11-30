@@ -1,0 +1,77 @@
+# 节点聚合器配置文件
+# 所有参数均可通过环境变量覆盖，如：SEARCH_DAYS=7 python aggregator.py
+
+# ==================== 通用配置 ====================
+# 动态嗅探的时间窗口（天数）
+search_days: 15
+
+# 并发下载解析工作线程数
+download_workers: 16
+
+# HTTP 请求超时（秒）
+timeout: 10
+
+# ==================== GitHub 仓库嗅探（策略 1） ====================
+repo_search_keywords:
+  - "v2ray node"
+  - "clash subscription"
+  - "free vmess"
+  - "vless proxies"
+  - "hysteria2 share"
+  - "tuic node"
+  - "shadowsocks node"
+  - "trojan node"
+  - "clash 订阅"
+  - "v2ray 节点"
+  - "vless 节点"
+  - "trojan 节点"
+  - "免费节点"
+  - "代理订阅"
+  - "节点分享"
+
+# 常见包含节点的目标文件名
+candidate_filenames:
+  - "nodes.txt"
+  - "sub.txt"
+  - "subscribe.txt"
+  - "v2ray.txt"
+  - "v2ray"
+  - "clash.yaml"
+  - "config.yaml"
+  - "proxies.yaml"
+  - "data.txt"
+  - "share.txt"
+  - "README.md"
+  - "node_list.txt"
+  - "proxy_list.txt"
+  - "list.txt"
+  - "config.json"
+  - "nodes.json"
+  - "proxies.json"
+  - "sub.list"
+  - "nodes.list"
+  - "proxies.list"
+
+# ==================== GitHub 代码即时检索（策略 2） ====================
+code_search_groups:
+  - "vmess:// extension:txt"
+  - "vless:// extension:txt"
+  - "trojan:// extension:txt"
+  - "proxies extension:yaml"
+
+# ==================== 搜索引擎节点源发现（策略 4） ====================
+search_engine_base: "https://duckduckgo.com/html/"
+search_engine_queries:
+  - "vmess:// site:github.com"
+  - "vless:// site:github.com"
+  - "trojan:// site:github.com"
+  - "ss:// site:github.com"
+  - "免费代理节点 订阅链接"
+  - "clash 节点分享 链接"
+  - "v2ray 节点 订阅"
+search_engine_timeout: 15
+search_engine_delay: 3
+
+# ==================== 输出文件 ====================
+raw_output_file: "nodes.txt"
+output_file: "sub.txt"
