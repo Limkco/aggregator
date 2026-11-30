@@ -41,13 +41,24 @@ REPO_SEARCH_KEYWORDS: List[str] = [
     "free vmess",
     "vless proxies",
     "hysteria2 share",
-    "节点 订阅"
+    "tuic node",
+    "shadowsocks node",
+    "trojan node",
+    "clash 订阅",
+    "v2ray 节点",
+    "vless 节点",
+    "trojan 节点",
+    "免费节点",
+    "代理订阅",
+    "节点分享"
 ]
 
 # 常见包含节点的目标文件名模式（全自动动态拼接探测）
 CANDIDATE_FILENAMES: Set[str] = {
     "nodes.txt", "sub.txt", "subscribe.txt", "v2ray.txt", "v2ray",
-    "clash.yaml", "config.yaml", "proxies.yaml", "data.txt", "share.txt", "README.md"
+    "clash.yaml", "config.yaml", "proxies.yaml", "data.txt", "share.txt", "README.md",
+    "node_list.txt", "proxy_list.txt", "list.txt", "config.json", "nodes.json",
+    "proxies.json", "sub.list", "nodes.list", "proxies.list"
 }
 
 # 辅助纯代码检索关键词组（合法语法，杜绝非法参数）
@@ -58,12 +69,26 @@ CODE_SEARCH_GROUPS: List[str] = [
     'proxies extension:yaml'
 ]
 
+# 搜索引擎发现配置（策略 4：通用搜索引擎节点源发现）
+SEARCH_ENGINE_BASE: str = "https://duckduckgo.com/html/"
+SEARCH_ENGINE_QUERIES: List[str] = [
+    "vmess:// site:github.com",
+    "vless:// site:github.com",
+    "trojan:// site:github.com",
+    "ss:// site:github.com",
+    "免费代理节点 订阅链接",
+    "clash 节点分享 链接",
+    "v2ray 节点 订阅",
+]
+SEARCH_ENGINE_TIMEOUT: int = 15
+SEARCH_ENGINE_DELAY: int = 3
+
 TIMEOUT: int = 10
 DOWNLOAD_WORKERS: int = 16
 RAW_OUTPUT_FILE: str = "nodes.txt"
 OUTPUT_FILE: str = "sub.txt"
 
-LINK_PATTERN = re.compile(r'(?:vmess|vless|ss|trojan|hysteria2|hy2)://[^\s<>"\'`]+', re.IGNORECASE)
+LINK_PATTERN = re.compile(r'(?:vmess|vless|ss|trojan|hysteria2|hy2|tuic)://[^\s<>"\'`]+', re.IGNORECASE)
 UUID_PATTERN = re.compile(r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$')
 
 RESERVED_NETS = [
@@ -369,6 +394,93 @@ class DynamicNodeAggregator:
                 pass
             time.sleep(2)
 
+    def discover_via_gist_search(self) -> None:
+        """核心策略 3：扫描近期公开 GitHub Gist（大量免费节点分布于此）"""
+        logger.info("【Gist 公开分享扫描】启动最近公开 Gist 抓取...")
+        since_iso = (datetime.utcnow() - timedelta(days=SEARCH_DAYS)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        page = 1
+        max_pages = 3  # 限制页数，避免耗尽 API 配额
+        while page <= max_pages and not self.should_stop:
+            api = f"https://api.github.com/gists/public?since={since_iso}&per_page=60&page={page}"
+            try:
+                resp = self.session.get(
+                    api, timeout=10,
+                    headers={"Authorization": f"Bearer {self.github_token}"} if self.github_token else {},
+                )
+                if resp.status_code == 200:
+                    gists = resp.json()
+                    if not gists:
+                        break
+                    for gist in gists:
+                        if self.should_stop:
+                            break
+                        gist_id = gist.get("id")
+                        files = gist.get("files", {})
+                        for fname, finfo in files.items():
+                            raw_url = finfo.get("raw_url")
+                            if raw_url:
+                                self.url_queue.put(raw_url)
+                    logger.info(f"Gist 第 {page} 页: 发现 {len(gists)} 个公开 Gist")
+                elif resp.status_code in (403, 429):
+                    logger.warning("Gist API 触发速率限制，跳过 Gist 扫描")
+                    break
+                else:
+                    logger.warning(f"Gist API 返回状态码 {resp.status_code}")
+                    break
+            except Exception as e:
+                logger.error(f"Gist 扫描异常: {e}")
+                break
+            page += 1
+            time.sleep(1)
+
+    def discover_via_search_engine(self) -> None:
+        """核心策略 4：通过通用搜索引擎发现节点源页面（DuckDuckGo HTML 版）"""
+        logger.info("【搜索引擎节点源发现】启动搜索引擎抓取...")
+
+        from urllib.parse import unquote, urlencode
+
+        for query in SEARCH_ENGINE_QUERIES:
+            if self.should_stop:
+                break
+            try:
+                params = urlencode({"q": query})
+                resp = self.session.get(
+                    f"{SEARCH_ENGINE_BASE}?{params}",
+                    timeout=SEARCH_ENGINE_TIMEOUT,
+                    headers={
+                        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36",
+                        "Accept": "text/html,application/xhtml+xml",
+                    },
+                )
+                if resp.status_code != 200:
+                    logger.warning(f"搜索引擎返回状态码 {resp.status_code} (查询: {query})")
+                    continue
+
+                html = resp.text
+                found_urls: List[str] = []
+
+                # DuckDuckGo 结果链接格式: //duckduckgo.com/l/?uddg=<urlencoded>&...
+                for m in re.finditer(r'uddg=([^&"<>]+)', html):
+                    encoded_url = m.group(1)
+                    try:
+                        decoded_url = unquote(encoded_url)
+                        if decoded_url.startswith(("http://", "https://")):
+                            found_urls.append(decoded_url)
+                    except Exception:
+                        pass
+
+                # 去重并入队
+                seen_in_query: Set[str] = set()
+                for u in found_urls:
+                    if u not in seen_in_query:
+                        seen_in_query.add(u)
+                        self.url_queue.put(u)
+
+                logger.info(f"搜索引擎查询 [{query}] 发现 {len(found_urls)} 个候选页面")
+            except Exception as e:
+                logger.error(f"搜索引擎查询异常 [{query}]: {e}")
+            time.sleep(SEARCH_ENGINE_DELAY)
+
     def run(self) -> None:
         logger.info(f"启动 {DOWNLOAD_WORKERS} 个并发解析工作线程...")
         workers = [threading.Thread(target=self.fetch_worker, daemon=True)
@@ -381,6 +493,12 @@ class DynamicNodeAggregator:
 
         # 2. 执行纯净代码即时检索
         self.discover_via_code_search()
+
+        # 3. 扫描近期公开 GitHub Gist
+        self.discover_via_gist_search()
+
+        # 4. 通过通用搜索引擎发现节点源页面
+        self.discover_via_search_engine()
 
         # 等待下载队列处理完成
         logger.info("等待所有动态探测到的资源下载与解析...")
