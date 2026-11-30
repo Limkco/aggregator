@@ -84,6 +84,17 @@ class AggregatorTests(unittest.TestCase):
         self.assertTrue(hasattr(self.agg, "discover_via_gist_search"))
         self.assertTrue(callable(self.agg.discover_via_gist_search))
 
+    def test_search_engine_method_exists(self):
+        self.assertTrue(hasattr(self.agg, 'discover_via_search_engine'))
+        self.assertTrue(callable(self.agg.discover_via_search_engine))
+
+    def test_search_engine_queries_non_empty(self):
+        self.assertGreater(len(aggregator.SEARCH_ENGINE_QUERIES), 0)
+        for q in aggregator.SEARCH_ENGINE_QUERIES:
+            self.assertIsInstance(q, str)
+            self.assertGreater(len(q), 0)
+
+
 class CheckerTests(unittest.TestCase):
     def test_unknown_protocol_rejected(self):
         self.assertIsNone(check_active.parse_node('http://public.net:443'))

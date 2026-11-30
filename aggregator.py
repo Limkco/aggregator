@@ -69,6 +69,20 @@ CODE_SEARCH_GROUPS: List[str] = [
     'proxies extension:yaml'
 ]
 
+# 搜索引擎发现配置（策略 4：通用搜索引擎节点源发现）
+SEARCH_ENGINE_BASE: str = "https://duckduckgo.com/html/"
+SEARCH_ENGINE_QUERIES: List[str] = [
+    "vmess:// site:github.com",
+    "vless:// site:github.com",
+    "trojan:// site:github.com",
+    "ss:// site:github.com",
+    "免费代理节点 订阅链接",
+    "clash 节点分享 链接",
+    "v2ray 节点 订阅",
+]
+SEARCH_ENGINE_TIMEOUT: int = 15
+SEARCH_ENGINE_DELAY: int = 3
+
 TIMEOUT: int = 10
 DOWNLOAD_WORKERS: int = 16
 RAW_OUTPUT_FILE: str = "nodes.txt"
@@ -419,6 +433,54 @@ class DynamicNodeAggregator:
             page += 1
             time.sleep(1)
 
+    def discover_via_search_engine(self) -> None:
+        """核心策略 4：通过通用搜索引擎发现节点源页面（DuckDuckGo HTML 版）"""
+        logger.info("【搜索引擎节点源发现】启动搜索引擎抓取...")
+
+        from urllib.parse import unquote, urlencode
+
+        for query in SEARCH_ENGINE_QUERIES:
+            if self.should_stop:
+                break
+            try:
+                params = urlencode({"q": query})
+                resp = self.session.get(
+                    f"{SEARCH_ENGINE_BASE}?{params}",
+                    timeout=SEARCH_ENGINE_TIMEOUT,
+                    headers={
+                        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36",
+                        "Accept": "text/html,application/xhtml+xml",
+                    },
+                )
+                if resp.status_code != 200:
+                    logger.warning(f"搜索引擎返回状态码 {resp.status_code} (查询: {query})")
+                    continue
+
+                html = resp.text
+                found_urls: List[str] = []
+
+                # DuckDuckGo 结果链接格式: //duckduckgo.com/l/?uddg=<urlencoded>&...
+                for m in re.finditer(r'uddg=([^&"<>]+)', html):
+                    encoded_url = m.group(1)
+                    try:
+                        decoded_url = unquote(encoded_url)
+                        if decoded_url.startswith(("http://", "https://")):
+                            found_urls.append(decoded_url)
+                    except Exception:
+                        pass
+
+                # 去重并入队
+                seen_in_query: Set[str] = set()
+                for u in found_urls:
+                    if u not in seen_in_query:
+                        seen_in_query.add(u)
+                        self.url_queue.put(u)
+
+                logger.info(f"搜索引擎查询 [{query}] 发现 {len(found_urls)} 个候选页面")
+            except Exception as e:
+                logger.error(f"搜索引擎查询异常 [{query}]: {e}")
+            time.sleep(SEARCH_ENGINE_DELAY)
+
     def run(self) -> None:
         logger.info(f"启动 {DOWNLOAD_WORKERS} 个并发解析工作线程...")
         workers = [threading.Thread(target=self.fetch_worker, daemon=True)
@@ -434,6 +496,9 @@ class DynamicNodeAggregator:
 
         # 3. 扫描近期公开 GitHub Gist
         self.discover_via_gist_search()
+
+        # 4. 通过通用搜索引擎发现节点源页面
+        self.discover_via_search_engine()
 
         # 等待下载队列处理完成
         logger.info("等待所有动态探测到的资源下载与解析...")
