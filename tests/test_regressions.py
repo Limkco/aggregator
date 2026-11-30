@@ -60,6 +60,7 @@ class AggregatorTests(unittest.TestCase):
                 self.agg.url_queue.task_done()
             with patch.object(self.agg, 'discover_active_repositories', discover), \
                  patch.object(self.agg, 'discover_via_code_search'), \
+                 patch.object(self.agg, 'discover_via_gist_search'), \
                  patch.object(self.agg, 'fetch_worker', worker), \
                  patch.object(aggregator, 'DOWNLOAD_WORKERS', 1), \
                  patch.object(aggregator, 'RAW_OUTPUT_FILE', raw), \
@@ -70,6 +71,18 @@ class AggregatorTests(unittest.TestCase):
             with open(sub) as f:
                 self.assertEqual(base64.b64decode(f.read()), b'a-node\nz-node')
 
+
+
+    def test_link_pattern_matches_tuic(self):
+        agg = aggregator.DynamicNodeAggregator("test-token")
+        self.addCleanup(agg.session.close)
+        tuic_link = "tuic://uuid@server.net:443?sni=server.net&alpn=h3#tuic-node"
+        self.assertIsNotNone(aggregator.LINK_PATTERN.search(tuic_link))
+        self.assertTrue(agg._validate_link(tuic_link))
+
+    def test_gist_search_method_exists(self):
+        self.assertTrue(hasattr(self.agg, "discover_via_gist_search"))
+        self.assertTrue(callable(self.agg.discover_via_gist_search))
 
 class CheckerTests(unittest.TestCase):
     def test_unknown_protocol_rejected(self):
