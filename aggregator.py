@@ -13,6 +13,7 @@ import base64
 import json
 import time
 import logging
+import signal
 import threading
 import queue
 import hashlib
@@ -20,6 +21,31 @@ import ipaddress
 from datetime import datetime, timedelta
 from urllib.parse import quote, urlparse, parse_qs, unquote
 from typing import List, Set, Dict, Any, Optional
+
+
+class StrategyTimeoutError(Exception):
+    """搜索策略执行超时"""
+
+
+def _run_with_timeout(func, seconds: int, *args, **kwargs):
+    """在指定秒数内执行函数，超时则抛出 StrategyTimeoutError"""
+    result = [None]
+    exc = [None]
+
+    def target():
+        try:
+            result[0] = func(*args, **kwargs)
+        except Exception as e:
+            exc[0] = e
+
+    t = threading.Thread(target=target, daemon=True)
+    t.start()
+    t.join(seconds)
+    if t.is_alive():
+        raise StrategyTimeoutError(f"{func.__name__} 超时 ({seconds}s)")
+    if exc[0]:
+        raise exc[0]
+    return result[0]
 
 import requests
 from requests.adapters import HTTPAdapter
@@ -94,22 +120,22 @@ BING_SEARCH_QUERIES: List[str] = [
     "clash 免费订阅 链接",
     "trojan 节点 分享",
 ]
-BING_SEARCH_TIMEOUT: int = 15
-BING_SEARCH_DELAY: int = 3
+BING_SEARCH_TIMEOUT: int = 10
+BING_SEARCH_DELAY: int = 2
 
 # Telegram 频道 RSS（策略 6）
 TELEGRAM_RSS_FEEDS: List[str] = [
     "https://rss.app/feeds/v2ray-nodes.xml",
     "https://rss.app/feeds/clash-subscription.xml",
 ]
-TELEGRAM_RSS_TIMEOUT: int = 15
+TELEGRAM_RSS_TIMEOUT: int = 10
 
 # 专门节点分享网站（策略 7）
 NODE_SHARE_SITES: List[str] = [
     "https://raw.githubusercontent.com/freefq/free/master/README.md",
     "https://raw.githubusercontent.com/peeksel/free-proxy-list/master/README.md",
 ]
-NODE_SHARE_TIMEOUT: int = 15
+NODE_SHARE_TIMEOUT: int = 10
 
 TIMEOUT: int = 10
 DOWNLOAD_WORKERS: int = 16
@@ -655,26 +681,28 @@ class DynamicNodeAggregator:
         for worker in workers:
             worker.start()
 
-        # 1. 执行动态活跃仓库探测（过去 SEARCH_DAYS 天）
-        self.discover_active_repositories()
+        # 各策略及其超时（秒）：策略名称 -> (方法, 超时秒数)
+        strategies = [
+            ("动态仓库嗅探", self.discover_active_repositories, 60),
+            ("代码即时检索", self.discover_via_code_search, 60),
+            ("Gist 公开扫描", self.discover_via_gist_search, 30),
+            ("DuckDuckGo 搜索", self.discover_via_search_engine, 60),
+            ("Bing 搜索", self.discover_via_bing_search, 60),
+            ("Telegram RSS", self.discover_via_telegram_rss, 30),
+            ("节点分享网站", self.discover_via_node_share_sites, 30),
+        ]
 
-        # 2. 执行纯净代码即时检索
-        self.discover_via_code_search()
-
-        # 3. 扫描近期公开 GitHub Gist
-        self.discover_via_gist_search()
-
-        # 4. 通过通用搜索引擎发现节点源页面
-        self.discover_via_search_engine()
-
-        # 5. 通过 Bing 搜索引擎发现节点源页面
-        self.discover_via_bing_search()
-
-        # 6. 抓取 Telegram 频道 RSS
-        self.discover_via_telegram_rss()
-
-        # 7. 抓取专门节点分享网站
-        self.discover_via_node_share_sites()
+        for name, func, timeout_sec in strategies:
+            if self.should_stop:
+                break
+            try:
+                logger.info(f"开始执行策略: {name}")
+                _run_with_timeout(func, timeout_sec)
+                logger.info(f"策略完成: {name}")
+            except StrategyTimeoutError as e:
+                logger.warning(f"策略超时跳过: {name} ({e})")
+            except Exception as e:
+                logger.error(f"策略异常: {name}: {e}")
 
         # 等待下载队列处理完成
         logger.info("等待所有动态探测到的资源下载与解析...")
