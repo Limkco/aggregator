@@ -33,4 +33,4 @@ python check_active.py
 
 脚本生成 `nodes.txt` 和 Base64 编码的 `sub.txt`；自动工作流将最终结果保存至当前分支的 `result/` 目录。上方 release 分支说明仅适用于已有独立发布流程的部署。
 
-注意：在线采集和测活需要外网访问。离线回归测试不访问真实节点。WebSocket Upgrade、QUIC 版本协商以及 TCP/TLS 探测不能证明代理鉴权成功或端到端可用；Reality 等协议仍需要专用客户端进一步验证。
+注意：在线采集和测活需要外网访问。离线回归测试不访问真实节点。WebSocket Upgrade、QUIC 版本协商以及 TCP/TLS 探测不能证明代理鉴权成功或端到端可用。VLESS REALITY 节点只检测实际服务器的 TCP 连通性，结果名称带 `-TCPONLY`；公钥、UUID、REALITY 握手及代理可用性仍需要专用客户端验证，TCP 可达不代表节点可用。其他黑名单及延迟规则仍然适用。

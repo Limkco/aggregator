@@ -51,7 +51,7 @@ END_TO_END_TARGET_HOST = "example.com"
 END_TO_END_TARGET_PORT = 80
 
 UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
-REMARK_CLEAN_RE = re.compile(r"(?:-[A-Za-z]{2,3}(?:\d+ms|UDP))+$")
+REMARK_CLEAN_RE = re.compile(r"(?:-[A-Za-z]{2,3}(?:\d+ms|UDP)(?:-TCPONLY)?)+$")
 
 # 私有/保留网段
 RESERVED_NETS = [
@@ -165,6 +165,7 @@ class NodeInfo:
         self.password: str = ""
         self.sni: Optional[str] = None
         self.is_tls: bool = False
+        self.is_reality: bool = False
         self.is_ws: bool = False
         self.ws_path: str = "/"
         self.ws_host: Optional[str] = None
@@ -218,6 +219,7 @@ def parse_node(link: str) -> Optional[NodeInfo]:
                 node.uuid = str(parsed.username or "")
                 if not UUID_RE.match(node.uuid) or node.uuid.startswith("00000000"):
                     return None
+                node.is_reality = security == "reality"
                 node.is_tls = security in ("tls", "reality", "auto")
             elif node.protocol == "trojan":
                 node.password = unquote(parsed.username or "")
@@ -244,7 +246,8 @@ def parse_node(link: str) -> Optional[NodeInfo]:
             return None
 
         # 离线黑名单过滤
-        check_domain = (node.sni or node.host or "").lower()
+        # REALITY 的 SNI 是伪装目标，并非实际连接地址，不应据此拦截节点。
+        check_domain = (node.host if node.is_reality else (node.sni or node.host)).lower()
         if any(check_domain == bad or check_domain.endswith("." + bad) for bad in BLOCKED_DOMAINS):
             return None
 
@@ -407,6 +410,14 @@ async def check_one(link: str, sem: asyncio.Semaphore) -> Optional[Tuple[str, fl
                 timeout=CONNECT_TIMEOUT,
             )
             elapsed_ms = (time.time() - start) * 1000
+
+            # REALITY 需要专用客户端握手；普通 TLS/VLESS 探针会误杀。
+            # 仅保留 TCP 可达且延迟达标的候选，明确标记未经代理验证。
+            if node.is_reality:
+                if elapsed_ms > MAX_LATENCY_MS:
+                    return None
+                cc = await asyncio.to_thread(get_country, resolved_ip)
+                return rebuild_link(link, cc, f"{elapsed_ms:.0f}ms-TCPONLY"), elapsed_ms
 
             # 4. TLS 协商 (若启用)
             if node.is_tls:
