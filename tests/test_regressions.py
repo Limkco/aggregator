@@ -112,6 +112,48 @@ class CheckerTests(unittest.TestCase):
         self.assertIsNone(check_active.parse_node('trojan://pass@a.pages.dev:443'))
 
 
+class RealityTests(unittest.IsolatedAsyncioTestCase):
+    LINK = ('vless://12345678-1234-1234-1234-123456789abc@public.net:443'
+            '?security=reality&sni=site.pages.dev&pbk=publickey&sid=1234#node')
+
+    def test_reality_parsing_and_filter(self):
+        node = check_active.parse_node(self.LINK)
+        self.assertIsNotNone(node)
+        self.assertTrue(node.is_reality)
+        self.assertFalse(filter_nodes.should_filter_node(self.LINK, filter_nodes.FILTER_RULES))
+        self.assertIsNone(check_active.parse_node(self.LINK.replace('public.net', 'site.pages.dev')))
+        normal = check_active.parse_node(self.LINK.replace('security=reality', 'security=tls').replace('site.pages.dev', 'public.net'))
+        self.assertFalse(normal.is_reality)
+
+    async def test_reality_tcp_only_preserves_link_and_marks_result(self):
+        class Writer:
+            def close(self):
+                pass
+            async def start_tls(self, *args, **kwargs):
+                self.fail('REALITY must not use generic TLS')
+        with patch.object(check_active, 'resolve_host_safe', return_value='9.9.9.9'), \
+             patch.object(check_active.asyncio, 'open_connection', return_value=(None, Writer())), \
+             patch.object(check_active, 'get_country', return_value='US'):
+            result = await check_active.check_one(self.LINK, asyncio.Semaphore(1))
+        self.assertIsNotNone(result)
+        link, _ = result
+        self.assertEqual(link.split('#')[0], self.LINK.split('#')[0])
+        self.assertIn('TCPONLY', link)
+        self.assertEqual(check_active.rebuild_link(link, 'US', '20ms-TCPONLY').count('TCPONLY'), 1)
+
+    async def test_reality_rejects_failed_or_slow_tcp(self):
+        with patch.object(check_active, 'resolve_host_safe', return_value='9.9.9.9'), \
+             patch.object(check_active.asyncio, 'open_connection', side_effect=OSError('refused')):
+            self.assertIsNone(await check_active.check_one(self.LINK, asyncio.Semaphore(1)))
+        class Writer:
+            def close(self):
+                pass
+        with patch.object(check_active, 'resolve_host_safe', return_value='9.9.9.9'), \
+             patch.object(check_active.asyncio, 'open_connection', return_value=(None, Writer())), \
+             patch.object(check_active, 'MAX_LATENCY_MS', -1):
+            self.assertIsNone(await check_active.check_one(self.LINK, asyncio.Semaphore(1)))
+
+
 class TimeoutTests(unittest.IsolatedAsyncioTestCase):
     async def test_pending_checks_cancelled_and_awaited(self):
         cancelled = asyncio.Event()
